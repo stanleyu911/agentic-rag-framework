@@ -1,0 +1,35 @@
+services:
+  pgvector:
+    image: pgvector/pgvector:pg16
+    container_name: agentic-rag-pgvector
+    environment:
+      POSTGRES_USER: raguser
+      POSTGRES_PASSWORD: ragpwd
+      POSTGRES_DB: rag_pg
+    ports:
+      - "6024:5432"
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  rag-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agentic-rag-api
+    depends_on:
+      - pgvector
+    ports:
+      - "8099:8099"
+    environment:
+      TZ: America/Toronto
+    volumes:
+      # Local knowledge folder to ingest - drop pdf/txt/doc files in the matching subfolders.
+      - ./local-documents:/agentic-rag-1.0.0/documents
+    # Lets the container reach LM Studio's server running natively on your Mac.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  pgvector_data:

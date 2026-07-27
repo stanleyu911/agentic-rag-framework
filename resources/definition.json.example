@@ -1,0 +1,173 @@
+{
+    "context_stores": [
+        {
+            "name": "local_knowledge_vs",
+            "actor": {
+                "type": "qwshen.document.store.pgvector.PgVectorVS",
+                "kwargs": {
+                    "embeddings": {
+                        "type": "langchain_openai.OpenAIEmbeddings",
+                        "kwargs": {
+                            "model": "${LLM_EMBEDDINGS_MODEL}",
+                            "base_url": "${LLM_EMBEDDINGS_INFERENCE}/v1",
+                            "api_key": "lm-studio",
+                            "check_embedding_ctx_length": false
+                        }
+                    },
+                    "connection": "postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}",
+                    "collection_name": "local_knowledge"
+                }
+            }
+        }
+    ],
+    "indexing_def": [
+        {
+            "name": "local_knowledge_indexing",
+            "loading": {
+                "actors": [
+                    {
+                        "actor": {
+                            "type": "qwshen.document.loading.file.FileLoader",
+                            "kwargs": {
+                                "directory": "${DOCUMENTS_DIRECTORY}/pdf",
+                                "file_extensions": ".pdf",
+                                "worker": {
+                                    "type": "langchain_community.document_loaders.pdf.PyPDFLoader",
+                                    "kwargs": { "extract_images": false }
+                                }
+                            }
+                        },
+                        "scheduler": {
+                            "type": "qwshen.common.scheduling.FileArrivalScheduler",
+                            "kwargs": { "directory": "${DOCUMENTS_DIRECTORY}/pdf", "recursive": true }
+                        }
+                    },
+                    {
+                        "actor": {
+                            "type": "qwshen.document.loading.file.FileLoader",
+                            "kwargs": {
+                                "directory": "${DOCUMENTS_DIRECTORY}/txt",
+                                "file_extensions": ".txt",
+                                "worker": {
+                                    "type": "langchain_community.document_loaders.text.TextLoader",
+                                    "kwargs": { "autodetect_encoding": true }
+                                }
+                            }
+                        },
+                        "scheduler": {
+                            "type": "qwshen.common.scheduling.FileArrivalScheduler",
+                            "kwargs": { "directory": "${DOCUMENTS_DIRECTORY}/txt", "recursive": true }
+                        }
+                    },
+                    {
+                        "actor": {
+                            "type": "qwshen.document.loading.file.FileLoader",
+                            "kwargs": {
+                                "directory": "${DOCUMENTS_DIRECTORY}/doc",
+                                "recursive": true,
+                                "file_extensions": ".docx;.doc",
+                                "worker": {
+                                    "type": "langchain_community.document_loaders.word_document.UnstructuredWordDocumentLoader",
+                                    "kwargs": { "mode": "single" }
+                                }
+                            }
+                        },
+                        "scheduler": {
+                            "type": "qwshen.common.scheduling.FileArrivalScheduler",
+                            "kwargs": { "directory": "${DOCUMENTS_DIRECTORY}/doc", "recursive": true }
+                        }
+                    }
+                ]
+            },
+            "splitting": {
+                "actors": [
+                    {
+                        "type": "qwshen.document.splitting.text.TextSplitter",
+                        "kwargs": {
+                            "worker": {
+                                "type": "langchain_text_splitters.character.RecursiveCharacterTextSplitter",
+                                "kwargs": { "chunk_size": 1600, "chunk_overlap": 160 }
+                            }
+                        }
+                    }
+                ],
+                "chunk_size_threshold": 320,
+                "chunk_size_strategy": "discard"
+            },
+            "indexing": {
+                "document_store": "local_knowledge_vs",
+                "concurrency": { "workers": 2 },
+                "document_size_threshold": 160
+            }
+        }
+    ],
+    "service_def": {
+        "prompts": [
+            {
+                "name": "chat_prompt",
+                "actor": {
+                    "type": "qwshen.common.prompt.load_from_file",
+                    "kwargs": { "path": "${PROMPTS_DIRECTORY}/rag_prompts/chat_prompt.yaml" }
+                }
+            }
+        ],
+        "chat_models": [
+            {
+                "name": "lm_studio_chat_model",
+                "actor": {
+                    "type": "langchain_openai.ChatOpenAI",
+                    "kwargs": {
+                        "base_url": "${LLM_CHAT_INFERENCE}/v1",
+                        "model": "${LLM_CHAT_MODEL}",
+                        "api_key": "lm-studio",
+                        "temperature": 0.2
+                    }
+                }
+            }
+        ],
+        "retrievals": [
+            {
+                "name": "local_knowledge_retrieval",
+                "description": "Local knowledge documents ingested from the mounted local-documents folder",
+                "actor": {
+                    "type": "qwshen.document.retrieval.vs.VSRetriever",
+                    "kwargs": {
+                        "document_store": "local_knowledge_vs",
+                        "search_type": "similarity",
+                        "search_kwargs": { "k": 6, "fetch_k": 16 }
+                    }
+                }
+            }
+        ],
+        "services": [
+            {
+                "name": "local_knowledge_chat",
+                "definition": {
+                    "prompt": {
+                        "ref": "chat_prompt",
+                        "with_history": {
+                            "storage": "memory",
+                            "window_k": 6
+                        }
+                    },
+                    "context": { "ref_retrievals": ["local_knowledge_retrieval"] },
+                    "generation": { "ref_model": "lm_studio_chat_model" }
+                },
+                "access_roles": ["${CTX_API_TOKEN}"]
+            }
+        ],
+        "searches": [
+            {
+                "name": "local_knowledge_search",
+                "definition": {
+                    "ref_retrieval": "local_knowledge_retrieval"
+                },
+                "access_roles": ["${CTX_API_TOKEN}"]
+            }
+        ]
+    },
+    "logging": {
+        "directory": "${LOGGING_DIRECTORY}",
+        "level": "info"
+    }
+}

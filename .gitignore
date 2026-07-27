@@ -5,3 +5,7 @@ build/packages
 logs/
 portfolio_nudges/
 it-learning/
+local-documents/
+.DS_Store
+resources/application.env
+resources/definition.json
