@@ -1,7 +1,7 @@
 import os
-from typing import Iterator
-from fastapi import FastAPI, HTTPException
-from starlette.requests import Request
+from typing import Any, Iterator, Optional
+from fastapi import FastAPI, Header, HTTPException, Query
+from pydantic import BaseModel, Field
 from sse_starlette import EventSourceResponse
 from functools import reduce
 from langchain_core.messages.human import HumanMessage
@@ -18,6 +18,27 @@ CTX_API_PORT: str = "CTX_API_PORT"
 CTX_COMPLETION_PATH: str = "CTX_COMPLETION_PATH"
 CTX_SEARCH_PATH: str = "CTX_SEARCH_PATH"
 CTX_HISTORY_PATH: str = "CTX_HISTORY_PATH"
+
+class CompletionRequest(BaseModel):
+    user_query: str = Field(..., min_length=1, description="The user's question to answer using retrieved context")
+
+class SearchRequest(BaseModel):
+    user_query: str = Field(..., min_length=1, description="The query to run similarity search for")
+    search_kwargs: dict[str, Any] = Field(default_factory=dict, description="Additional retriever search kwargs, e.g. {\"k\": 30}")
+    output_column: Optional[str] = Field(default=None, description="Metadata field to return instead of the raw page content")
+
+class CompletionResponse(BaseModel):
+    answer: str = Field(..., description="The full generated answer, consolidated after generation completes")
+
+class SearchResponse(BaseModel):
+    results: list[str] = Field(..., description="Matched chunk text (or metadata values if output_column was set), one per retrieved document")
+
+class HistoryMessage(BaseModel):
+    role: str = Field(..., description="Either 'human' or 'ai'")
+    content: str = Field(..., description="The message content")
+
+class HistoryResponse(BaseModel):
+    messages: list[HistoryMessage] = Field(..., description="The conversation transcript, oldest first")
 
 #
 # The ContextAPI class responds user-queries for text generation and similarity search. The chat/search methods will return an iterator of string, which will be used for streaming response back to user.
@@ -88,13 +109,12 @@ class ContextAPI(FastAPI):
             RagLogger.logger().error(str(e))
             raise HTTPException(500, "Server error")
 
-    def authenticate(self, req: Request):
-        api_token = req.headers.get(CTX_API_TOKEN, None)
+    def authenticate(self, api_token: Optional[str], sid: Optional[str] = None):
         if api_token is None or api_token not in self._api_tokens:
             RagLogger.logger().error(f"No api-token provided or api-token invalid")
             raise HTTPException(401, "No api-token provided")
-        return (api_token, req.query_params.get("sid", None))
-    
+        return (api_token, sid)
+
     def _verify(self, pay_load: dict) -> tuple[str, str]:
         user_query: str = pay_load.get("user_query", None)
         if user_query is None or len(user_query) <= 0:
@@ -130,26 +150,72 @@ class ContextAPI(FastAPI):
 # create context-api object
 ctxApi = ContextAPI(title="Context API Service", version=CTX_API_VERSION, description="Context API service for chat-completion/similarity-search")
 
-@ctxApi.post(ContextAPI.getCompletionPath())
-async def completion(request: Request):
-    api_token, session_id = ctxApi.authenticate(request)
+STREAM_DESCRIPTION = "If true (default), stream the response as SSE. If false, wait for completion and return one consolidated JSON response (useful for Swagger's \"Try it out\" or simple non-streaming clients)."
+
+@ctxApi.post(
+    ContextAPI.getCompletionPath(),
+    summary="Chat completion",
+    description="Answers a user query using retrieved context and a chat model.",
+    tags=["completion"],
+    response_model=CompletionResponse
+)
+async def completion(
+    body: CompletionRequest,
+    sid: str = Query(..., description="Session ID (UUID) identifying the conversation"),
+    stream: bool = Query(default=True, description=STREAM_DESCRIPTION),
+    ctx_api_token: Optional[str] = Header(default=None, alias=CTX_API_TOKEN, description="API access token issued for a configured service")
+):
+    api_token, session_id = ctxApi.authenticate(ctx_api_token, sid)
     if api_token not in ctxApi._context_services:
         raise HTTPException(401, "Context service not authroized")
-    return EventSourceResponse(ctxApi.completion(api_token, session_id, await request.json()), media_type="text/event-stream")
+    if stream:
+        return EventSourceResponse(ctxApi.completion(api_token, session_id, body.model_dump()), media_type="text/event-stream")
+    answer = "".join(ctxApi.completion(api_token, session_id, body.model_dump()))
+    return CompletionResponse(answer=answer)
 
-@ctxApi.post(ContextAPI.getSearchPath())
-async def search(request: Request):
-    api_token, _ = ctxApi.authenticate(request)
+@ctxApi.post(
+    ContextAPI.getSearchPath(),
+    summary="Similarity search",
+    description="Runs a similarity search against a configured retrieval and returns matching documents (or a metadata column).",
+    tags=["search"],
+    response_model=SearchResponse
+)
+async def search(
+    body: SearchRequest,
+    sid: Optional[str] = Query(default=None, description="Optional session ID (UUID)"),
+    stream: bool = Query(default=True, description=STREAM_DESCRIPTION),
+    ctx_api_token: Optional[str] = Header(default=None, alias=CTX_API_TOKEN, description="API access token issued for a configured service")
+):
+    api_token, _ = ctxApi.authenticate(ctx_api_token, sid)
     if api_token not in ctxApi._search_services:
         raise HTTPException(401, "Search service not authroized")
-    return EventSourceResponse(ctxApi.search(api_token, await request.json()), media_type="text/event-stream")
+    if stream:
+        return EventSourceResponse(ctxApi.search(api_token, body.model_dump()), media_type="text/event-stream")
+    return SearchResponse(results=list(ctxApi.search(api_token, body.model_dump())))
 
-@ctxApi.get(ContextAPI.getHistoryPath())
-async def history(request: Request):
-    api_token, session_id = ctxApi.authenticate(request)
+@ctxApi.get(
+    ContextAPI.getHistoryPath(),
+    summary="Conversation history",
+    description="Returns the chat history for a session, marking each message as human or AI.",
+    tags=["history"],
+    response_model=HistoryResponse
+)
+async def history(
+    sid: str = Query(..., description="Session ID (UUID) identifying the conversation"),
+    stream: bool = Query(default=True, description=STREAM_DESCRIPTION),
+    ctx_api_token: Optional[str] = Header(default=None, alias=CTX_API_TOKEN, description="API access token issued for a configured service")
+):
+    api_token, session_id = ctxApi.authenticate(ctx_api_token, sid)
     if api_token not in ctxApi._context_services:
         raise HTTPException(401, "Context service not authroized")
-    return EventSourceResponse(ctxApi.history(api_token, session_id), media_type="text/event-stream")
+    if stream:
+        return EventSourceResponse(ctxApi.history(api_token, session_id), media_type="text/event-stream")
+    items = list(ctxApi.history(api_token, session_id))
+    messages = [
+        HistoryMessage(role="human" if items[i] == "^~@^HM" else "ai", content=items[i + 1])
+        for i in range(0, len(items), 2)
+    ]
+    return HistoryResponse(messages=messages)
 
 if __name__ == "__main__":
     ssl_cert = os.environ.get("RAG_API_SSL_CERT", None)

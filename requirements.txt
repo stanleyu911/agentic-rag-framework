@@ -40,7 +40,8 @@ langchain-tavily
 langchain-postgres
 
 fastapi
-uvicorn 
+pydantic
+uvicorn
 sse-starlette
 streamlit
 
