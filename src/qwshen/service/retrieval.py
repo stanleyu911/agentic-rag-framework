@@ -35,7 +35,8 @@ class AgenticRetriever(BaseRetriever):
         else:
             self._retrieval_tool = retrievers[0]
             self._fallback_tool = fallback_retriever
-            self._retrieval_field, self._fallback_field = self._retrieval_tool.parse_schema_for_query(), self._fallback_tool.parse_schema_for_query()
+            self._retrieval_field = self._retrieval_tool.parse_schema_for_query()
+            self._fallback_field = self._fallback_tool.parse_schema_for_query() if self._fallback_tool is not None else None
 
         self._qr_variables = self._qr_prompt = self._qr_model = None
         if query_refining is not None:

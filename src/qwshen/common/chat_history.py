@@ -16,7 +16,7 @@ from langchain_postgres import PostgresChatMessageHistory
 class ConversationHistoryBase(ABC):
     def __init__(self, in_memory: bool):
         self.in_memory = in_memory
-        self.ts_last_accessed = datetime.now
+        self.ts_last_accessed = datetime.now()
 
     @abstractmethod 
     def get_messages(self): list[BaseMessage]
